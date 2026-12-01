@@ -1,5 +1,6 @@
-//! Just enough markdown for a decision's context: headings, bullets, fenced code, inline
-//! code and bold, wrapped to the card's width so the back knows how far it can scroll.
+//! Just enough markdown for a decision's context and its thread: headings, bullets and
+//! numbered items (nested by indent), pipe tables, fenced code, inline code and bold, wrapped
+//! to the card's width so the back knows how far it can scroll.
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -12,8 +13,11 @@ pub fn render(text: &str, width: u16) -> Vec<Line<'static>> {
     let base = Style::new().fg(theme::TEXT);
     let mut out = Vec::new();
     let mut fenced = false;
-    for raw in text.lines() {
-        let line = raw.trim_end();
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
             continue;
@@ -26,18 +30,129 @@ pub fn render(text: &str, width: u16) -> Vec<Line<'static>> {
             out.push(Line::default());
             continue;
         }
-        let (prefix, body, style) = if let Some(h) = heading(line) {
-            (
-                "",
-                h,
-                Style::new().fg(theme::BLUE).add_modifier(Modifier::BOLD),
-            )
-        } else if let Some(b) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            ("• ", b, base)
-        } else {
-            ("", line, base)
-        };
-        out.extend(wrap(prefix, inline(body, style), width));
+        if is_table_row(line) {
+            let start = i - 1;
+            while i < lines.len() && is_table_row(lines[i]) {
+                i += 1;
+            }
+            out.extend(table(&lines[start..i], width, base));
+            continue;
+        }
+        if let Some(h) = heading(line) {
+            let style = Style::new().fg(theme::BLUE).add_modifier(Modifier::BOLD);
+            out.extend(wrap("", inline(h, style), width));
+            continue;
+        }
+        let (prefix, body) = item(line);
+        out.extend(wrap(&prefix, inline(body, base), width));
+    }
+    out
+}
+
+/// A line's lead: its indent (two spaces per level, at most four levels) plus `• ` for a
+/// `- `/`* ` bullet or `N. ` for a numbered item; wrapped rows indent under the text.
+fn item(line: &str) -> (String, &str) {
+    let rest = line.trim_start();
+    let pad = " ".repeat((line.len() - rest.len()).min(8) / 2 * 2);
+    if let Some(b) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* ")) {
+        return (format!("{pad}• "), b);
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if (1..=3).contains(&digits)
+        && let Some(b) = rest[digits..]
+            .strip_prefix(". ")
+            .or_else(|| rest[digits..].strip_prefix(") "))
+    {
+        return (format!("{pad}{}. ", &rest[..digits]), b);
+    }
+    (pad, rest)
+}
+
+fn is_table_row(line: &str) -> bool {
+    let t = line.trim();
+    t.len() > 1 && t.starts_with('|') && t.ends_with('|')
+}
+
+fn cells(row: &str) -> Vec<&str> {
+    let t = row.trim();
+    t[1..t.len() - 1].split('|').map(str::trim).collect()
+}
+
+fn is_rule(cells: &[&str]) -> bool {
+    cells.iter().all(|c| {
+        let c = c.trim_matches(':');
+        !c.is_empty() && c.chars().all(|ch| ch == '-')
+    })
+}
+
+/// A pipe table with its columns padded to the widest cell and the header bold. When it is
+/// wider than the card, each row becomes a bullet of `header: cell` pairs instead.
+fn table(rows: &[&str], width: usize, base: Style) -> Vec<Line<'static>> {
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| cells(r)).collect();
+    let header = rows.len() > 1 && is_rule(&rows[1]);
+    let body: Vec<&Vec<&str>> = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| !(header && *i == 1) && !is_rule(r))
+        .map(|(_, r)| r)
+        .collect();
+    let cols = body.iter().map(|r| r.len()).max().unwrap_or(0);
+    let text_width = |c: &str| {
+        inline(c, base)
+            .iter()
+            .map(|(t, _)| t.width())
+            .sum::<usize>()
+    };
+    let mut widths = vec![0; cols];
+    for r in &body {
+        for (j, c) in r.iter().enumerate() {
+            widths[j] = widths[j].max(text_width(c));
+        }
+    }
+    let bold = base.add_modifier(Modifier::BOLD);
+    let rule = Style::new().fg(theme::MUTED);
+    let total = widths.iter().sum::<usize>() + 3 * cols.saturating_sub(1);
+    if total > width {
+        let names: Vec<&str> = if header { rows[0].clone() } else { vec![] };
+        let mut out = Vec::new();
+        for (i, r) in body.iter().enumerate() {
+            if header && i == 0 {
+                continue;
+            }
+            let mut spans = Vec::new();
+            for (j, c) in r.iter().enumerate() {
+                if j > 0 {
+                    spans.push((" · ".to_string(), rule));
+                }
+                if let Some(n) = names.get(j).filter(|n| !n.is_empty()) {
+                    spans.extend(inline(n, bold));
+                    spans.push((": ".to_string(), bold));
+                }
+                spans.extend(inline(c, base));
+            }
+            out.extend(wrap("• ", spans, width));
+        }
+        return out;
+    }
+    let mut out = Vec::new();
+    for (i, r) in body.iter().enumerate() {
+        let style = if header && i == 0 { bold } else { base };
+        let mut spans = Vec::new();
+        for (j, w) in widths.iter().enumerate() {
+            if j > 0 {
+                spans.push(Span::styled(" │ ", rule));
+            }
+            let c = r.get(j).copied().unwrap_or("");
+            for (t, s) in inline(c, style) {
+                spans.push(Span::styled(t, s));
+            }
+            spans.push(Span::raw(" ".repeat(w - text_width(c))));
+        }
+        out.push(finish(spans));
+        if header && i == 0 {
+            let line: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
+            out.push(Line::styled(line.join("─┼─"), rule));
+        }
     }
     out
 }
@@ -231,6 +346,53 @@ mod tests {
         assert_eq!(
             plain(&render(&format!("see {url} now"), 20)),
             ["see", url, "now"]
+        );
+    }
+
+    #[test]
+    fn numbered_items_keep_their_number_and_indent_wrapped_rows() {
+        assert_eq!(
+            plain(&render("1. one two three four\n2) five", 14)),
+            ["1. one two", "   three four", "2. five"]
+        );
+        assert_eq!(plain(&render("2026 was a year", 40)), ["2026 was a year"]);
+    }
+
+    #[test]
+    fn nested_items_indent_by_level() {
+        assert_eq!(
+            plain(&render("- a\n  - b\n    1. c\n  more about b", 40)),
+            ["• a", "  • b", "    1. c", "  more about b"]
+        );
+    }
+
+    #[test]
+    fn a_table_lines_up_its_columns() {
+        let md = "| job | before | after |\n|---|---:|---|\n| `audit` | 309 s | 1012 s |\n| build | 12 s | 9 s |";
+        let l = render(md, 60);
+        assert_eq!(
+            plain(&l),
+            [
+                "job   │ before │ after",
+                "──────┼────────┼───────",
+                "audit │ 309 s  │ 1012 s",
+                "build │ 12 s   │ 9 s",
+            ]
+        );
+        assert!(l[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(l[2].spans[0].style.fg, Some(theme::CODE));
+    }
+
+    #[test]
+    fn a_table_wider_than_the_card_becomes_bullets() {
+        let md = "| job | what changed |\n|---|---|\n| audit | made interruptible in round three |";
+        assert_eq!(
+            plain(&render(md, 30)),
+            [
+                "• job: audit · what changed:",
+                "  made interruptible in round",
+                "  three"
+            ]
         );
     }
 

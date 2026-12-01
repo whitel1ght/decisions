@@ -126,12 +126,24 @@ fn inline(line: &str) -> String {
     out
 }
 
-/// The Markdown a card's context is written in, as Telegram's HTML subset: bold, code, code
-/// blocks, links and headings (as bold lines); everything else stays plain, escaped.
+/// The Markdown a card's context or a reply is written in, as Telegram's HTML subset: bold,
+/// code, code blocks, links, headings (as bold lines), `- ` bullets as `• ` and pipe tables as a
+/// code block, so their columns line up; everything else stays plain, escaped.
 pub fn md_to_html(md: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut fence: Option<Vec<&str>> = None;
+    let mut table: Vec<&str> = Vec::new();
     for line in md.lines() {
+        let t = line.trim();
+        let row = fence.is_none() && t.len() > 1 && t.starts_with('|') && t.ends_with('|');
+        if row {
+            table.push(t);
+            continue;
+        }
+        if !table.is_empty() {
+            out.push(format!("<pre>{}</pre>", escape(&table.join("\n"))));
+            table.clear();
+        }
         if line.trim_start().starts_with("```") {
             match fence.take() {
                 Some(body) => out.push(format!("<pre>{}</pre>", escape(&body.join("\n")))),
@@ -149,9 +161,15 @@ pub fn md_to_html(md: &str) -> String {
                 "<b>{}</b>",
                 inline(t.trim_start_matches('#').trim())
             ));
+        } else if let Some(b) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            let pad = &line[..line.len() - t.len()];
+            out.push(format!("{pad}• {}", inline(b)));
         } else {
             out.push(inline(line));
         }
+    }
+    if !table.is_empty() {
+        out.push(format!("<pre>{}</pre>", escape(&table.join("\n"))));
     }
     if let Some(body) = fence {
         out.push(format!("<pre>{}</pre>", escape(&body.join("\n"))));
@@ -379,6 +397,11 @@ mod tests {
             "[x](javascript:alert(1))"
         );
         assert_eq!(md_to_html("<script>"), "&lt;script&gt;");
+        assert_eq!(md_to_html("- **a**\n  * b"), "• <b>a</b>\n  • b");
+        assert_eq!(
+            md_to_html("x\n| a | b |\n|---|---|\n| 1 | <2 |\ny"),
+            "x\n<pre>| a | b |\n|---|---|\n| 1 | &lt;2 |</pre>\ny"
+        );
     }
 
     #[test]

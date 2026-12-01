@@ -72,7 +72,7 @@ fn tools() -> Value {
         {
             "name": "reply",
             "description": "Answer a question the user asked back about one of your questions (the wait returned 'the user asked back'), then call wait_for_answer again; or answer the user's follow-up on a card you filed with tell_user.",
-            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string"}}, "required": ["id", "text"]}
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string", "description": "Markdown, laid out to scan: the answer in the first line, then short paragraphs or `- ` bullets (one point each, a **bold** lead naming it), `code` for names, ids and paths, a fenced block for a command, a table for side-by-side numbers. Line breaks are kept and rendered."}}, "required": ["id", "text"]}
         },
         {
             "name": "withdraw",
@@ -86,7 +86,7 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "question": {"type": "string", "description": "The user's question, in a short line."},
-                    "answer": {"type": "string", "description": "Markdown: your answer, complete enough to read without the chat."},
+                    "answer": {"type": "string", "description": "Your answer, complete enough to read without the chat, in markdown, laid out to scan: the answer in the first line, then short paragraphs or `- ` bullets (one point each, a **bold** lead naming it), `code` for names, ids and paths, a fenced block for a command, a table for side-by-side numbers. Line breaks are kept and rendered."},
                     "link": {"type": "string", "description": "A URL the answer is about (e.g. the merge request)."},
                     "ticket": {"type": "string", "description": "Ticket key, e.g. ABC-123."}
                 },

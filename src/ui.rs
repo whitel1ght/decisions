@@ -891,7 +891,10 @@ fn answer_front(f: &mut Frame, s: &State, d: &Decision, rect: Rect, block: Block
 /// last word is yours is on the stack only if its session has gone or has not replied for long.
 fn thread(s: &State, d: &Decision, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    for e in &d.discussion {
+    for (n, e) in d.discussion.iter().enumerate() {
+        if n > 0 {
+            lines.push(Line::default());
+        }
         let label = format!("{}: ", e.who);
         let indent = label.chars().count();
         let mut text = markdown::render(&e.text, width.saturating_sub(indent as u16));

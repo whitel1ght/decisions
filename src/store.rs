@@ -51,6 +51,26 @@ pub fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A reply's text as it is kept: line breaks stay, each line loses its trailing spaces, runs
+/// of blank lines become one, and blank lines at either end go; one line is `one_line`d.
+pub fn tidy(s: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for l in s.lines().map(str::trim_end) {
+        if l.is_empty() && out.last().is_none_or(|p| p.is_empty()) {
+            continue;
+        }
+        out.push(l);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    if out.len() <= 1 {
+        return one_line(s);
+    }
+    out[0] = out[0].trim_start();
+    out.join("\n")
+}
+
 const FIRST_PERSON: &[&str] = &[
     "i",
     "i'll",
@@ -161,15 +181,28 @@ impl Doc {
     }
 
     fn discuss(&mut self, who: &str, text: &str) -> Result<()> {
-        self.discuss_as_is(who, &one_line(text))
+        self.discuss_as_is(who, &tidy(text))
     }
 
-    /// `text` must be one line already.
+    /// Lines after the first are written indented by two spaces, so the entry stays one
+    /// Markdown list item and no line of it can start a section or another entry.
     fn discuss_as_is(&mut self, who: &str, text: &str) -> Result<()> {
         if text.is_empty() {
             return fail("empty text");
         }
-        let entry = format!("- {} {who}: {text}", now().format("%H:%M"));
+        let mut lines = text.split('\n');
+        let mut entry = format!(
+            "- {} {who}: {}",
+            now().format("%H:%M"),
+            lines.next().unwrap_or("")
+        );
+        for l in lines {
+            entry.push('\n');
+            if !l.is_empty() {
+                entry.push_str("  ");
+                entry.push_str(l);
+            }
+        }
         let all = format!("{}\n{entry}", self.section("Discussion"));
         self.set_section("Discussion", all.trim());
         Ok(())
@@ -306,24 +339,39 @@ fn options(section: &str) -> Vec<(u8, String, bool)> {
         .collect()
 }
 
+/// The thread: an entry starts at a `- HH:MM who: ` line in the first column; indented and
+/// blank lines after it are the rest of its text (see `Doc::discuss_as_is`).
 fn discussion(section: &str) -> Vec<Entry> {
-    section
-        .lines()
-        .filter_map(|l| {
-            let rest = l.trim().strip_prefix("- ")?;
-            let (at, rest) = rest.split_once(' ')?;
-            let (who, text) = rest.split_once(": ")?;
-            let ok = at.len() == 5
-                && at.as_bytes()[2] == b':'
-                && !who.is_empty()
-                && who.chars().all(|c| c.is_alphanumeric() || c == '_');
-            ok.then(|| Entry {
-                at: at.into(),
-                who: who.into(),
-                text: text.into(),
-            })
-        })
-        .collect()
+    let mut out: Vec<Entry> = Vec::new();
+    for l in section.lines() {
+        if let Some(e) = entry_head(l) {
+            out.push(e);
+        } else if let Some(e) = out.last_mut()
+            && (l.trim().is_empty() || l.starts_with("  "))
+        {
+            e.text.push('\n');
+            e.text.push_str(l.strip_prefix("  ").unwrap_or(l.trim()));
+        }
+    }
+    for e in &mut out {
+        e.text.truncate(e.text.trim_end().len());
+    }
+    out
+}
+
+fn entry_head(l: &str) -> Option<Entry> {
+    let rest = l.trim_end().strip_prefix("- ")?;
+    let (at, rest) = rest.split_once(' ')?;
+    let (who, text) = rest.split_once(": ")?;
+    let ok = at.len() == 5
+        && at.as_bytes()[2] == b':'
+        && !who.is_empty()
+        && who.chars().all(|c| c.is_alphanumeric() || c == '_');
+    ok.then(|| Entry {
+        at: at.into(),
+        who: who.into(),
+        text: text.into(),
+    })
 }
 
 fn question_back(section: &str) -> bool {
@@ -1977,6 +2025,41 @@ mod tests {
         assert!(!s.show(&id).unwrap().contains("## Answer"), "seen no more");
         s.seen(&id).unwrap();
         assert_eq!(s.outcome(&id).unwrap(), Outcome::Seen);
+    }
+
+    #[test]
+    fn a_reply_keeps_its_line_breaks() {
+        let s = store();
+        let id = s.add_prompt(prompt("worth fixing?", "o-1")).unwrap();
+        let text = "Mostly not.  \n\n\n- **N1:** yes\n  - nested `x`\n\n```\n## Answer\n- 10:00 you: hi\n```\n\n";
+        s.reply(&id, text).unwrap();
+        s.ask(&id, "and N2?").unwrap();
+        let d = &s.list().0[0];
+        assert_eq!(d.discussion.len(), 3, "{:?}", d.discussion);
+        assert_eq!(
+            d.discussion[1].text,
+            "Mostly not.\n\n- **N1:** yes\n  - nested `x`\n\n```\n## Answer\n- 10:00 you: hi\n```"
+        );
+        assert_eq!(d.discussion[2].text, "and N2?");
+        assert_eq!(s.discussion_count(&id).unwrap(), 3);
+        let file = s.show(&id).unwrap();
+        assert!(
+            file.contains("session: Mostly not.\n\n  - **N1:** yes\n    - nested"),
+            "{file}"
+        );
+        assert!(
+            !file.contains("\n## Answer"),
+            "an indented line never starts a section"
+        );
+    }
+
+    #[test]
+    fn one_line_entries_are_written_as_before() {
+        let s = store();
+        let id = s.add_prompt(prompt("status?", "o-1")).unwrap();
+        s.reply(&id, "  all   good  ").unwrap();
+        let file = s.show(&id).unwrap();
+        assert!(file.trim_end().ends_with("session: all good"), "{file}");
     }
 
     #[test]

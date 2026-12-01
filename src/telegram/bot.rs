@@ -157,6 +157,30 @@ impl<A: Api> Bot<A> {
         }
     }
 
+    /// A reply under its card: `who:` in bold, then the text as formatted Markdown; plain text
+    /// when the HTML would not fit one message.
+    fn say_md(
+        &mut self,
+        chat: i64,
+        who: &str,
+        text: &str,
+        reply_to: Option<i64>,
+    ) -> Result<Option<i64>, ApiError> {
+        let html = format!(
+            "<b>{}:</b> {}",
+            render::escape(who),
+            render::md_to_html(text)
+        );
+        if html.chars().count() > render::LIMIT {
+            return self.say(chat, &format!("{who}: {text}"), reply_to);
+        }
+        let m = Msg {
+            text: html,
+            html: true,
+        };
+        Ok(self.send(chat, &m, &[], reply_to)?.map(|(id, _)| id))
+    }
+
     fn say(
         &mut self,
         chat: i64,
@@ -309,11 +333,7 @@ impl<A: Api> Bot<A> {
     fn forward(&mut self, chat: i64, sent: &Sent, d: &Decision) -> Result<(), ApiError> {
         for (i, e) in d.discussion.iter().enumerate().skip(sent.discussion_seen) {
             if e.who != "you"
-                && let Some(mid) = self.say(
-                    chat,
-                    &format!("{}: {}", e.who, e.text),
-                    Some(sent.message_id),
-                )?
+                && let Some(mid) = self.say_md(chat, &e.who, &e.text, Some(sent.message_id))?
             {
                 self.update(|s| {
                     if let Some(x) = s.messages.get_mut(&d.id) {
@@ -843,7 +863,7 @@ mod tests {
             .filter(|o| o.reply_to == Some(100))
             .collect();
         assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].text, "session: checkout_spec");
+        assert_eq!(replies[0].text, "<b>session:</b> checkout_spec");
         let thread = replies[0].message_id;
         t.bot.handle(&msg(2, "? and why", Some(thread))).unwrap();
         assert_eq!(
@@ -891,7 +911,7 @@ mod tests {
             .filter(|o| o.reply_to == Some(card.message_id))
             .collect();
         assert_eq!(thread.len(), 1, "the reply is under it, once");
-        assert_eq!(thread[0].text, "session: all good");
+        assert_eq!(thread[0].text, "<b>session:</b> all good");
     }
 
     #[test]
@@ -913,7 +933,7 @@ mod tests {
         assert!(!st(&t).messages[&id].done);
         let texts: Vec<&str> = t.bot.api.sent.iter().map(|o| o.text.as_str()).collect();
         assert_eq!(texts.len(), 3, "{texts:?}");
-        assert_eq!(texts[2], "session: late, but done");
+        assert_eq!(texts[2], "<b>session:</b> late, but done");
 
         t.bot.store.seen(&id).unwrap();
         t.bot.turn().unwrap();
@@ -922,7 +942,7 @@ mod tests {
         t.bot.turn().unwrap();
         let texts: Vec<&str> = t.bot.api.sent.iter().map(|o| o.text.as_str()).collect();
         assert_eq!(texts.len(), 5, "only what is new follows: {texts:?}");
-        assert_eq!(texts[4], "session: one more");
+        assert_eq!(texts[4], "<b>session:</b> one more");
     }
 
     #[test]
@@ -1048,7 +1068,7 @@ mod tests {
             .filter(|o| o.reply_to == Some(100))
             .collect();
         assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].text, "session: the staging one");
+        assert_eq!(replies[0].text, "<b>session:</b> the staging one");
         assert_eq!(st(&t).messages[&id].replies, vec![101]);
     }
 

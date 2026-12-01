@@ -80,6 +80,11 @@ Push the fix and post the reply?
 ## Discussion
 - 11:04 you: which QA run?
 - 11:05 session: the staging one
+- 11:06 you: and the numbers?
+- 11:07 session: **Staging, run 4512.**
+
+  - `audit`: 309 s
+  - `build`: 12 s
 ## Answer
 2 — Push only
 note: mention the staging run
@@ -87,6 +92,11 @@ at: 2026-10-20T11:20:00+03:00
 ```
 
 - An own-words answer is `## Answer` `your words — <text>`.
+- A `## Discussion` entry starts at a `- HH:MM who: ` line in the first column. A follow-up or
+  reply keeps its line breaks: lines after the first are written indented by two spaces (blank
+  lines stay blank, runs of them become one), so an entry is one Markdown list item and none of
+  its lines can start a section or another entry. A one-line entry has its spacing collapsed, as
+  before.
 - An answer card (`kind: answer`, filed by `tell_user` or `decisions note`) reports a session's
   answer to the user's question: `## Question` is the user's question, `## Context` the answer,
   no `## Options`. It cannot be answered or told; `seen` sets `status: seen`,
