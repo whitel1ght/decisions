@@ -71,6 +71,12 @@ fn file(dir: &Path, pid: u32) -> PathBuf {
     folder(dir).join(format!("{pid}.json"))
 }
 
+/// A name written beside the registry file: the harness may rename itself after its MCP server
+/// registered, and `register` must not overwrite it.
+fn name_file(dir: &Path, pid: u32) -> PathBuf {
+    folder(dir).join(format!("{pid}.name"))
+}
+
 /// Serialises writers of the registry: `register`, `unregister` and `set_state` each read and
 /// write a file under it. Released when the handle drops.
 fn lock(folder: &Path) -> std::io::Result<std::fs::File> {
@@ -88,6 +94,22 @@ pub fn register(dir: &Path, session: &Session) -> Result<PathBuf, String> {
     let text = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
     write_atomic(&path, &text).map_err(|e| e.0)?;
     Ok(path)
+}
+
+/// Names the session beside its registry file. An empty name clears it. Works before the
+/// session registers: the file waits for the server.
+pub fn set_name(dir: &Path, pid: u32, name: &str) -> Result<(), String> {
+    let path = name_file(dir, pid);
+    let name = name.trim();
+    if name.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    std::fs::create_dir_all(folder(dir)).map_err(|e| e.to_string())?;
+    write_atomic(&path, name).map_err(|e| e.0)
 }
 
 /// Records that the harness `pid` is `working` or `idle`. `since` moves only when the state does,
@@ -151,9 +173,28 @@ pub fn registered(dir: &Path) -> Vec<Session> {
             .ok()
             .and_then(|t| serde_json::from_str::<Session>(&t).ok());
         match session {
-            Some(s) if alive(s.pid) => list.push(s),
+            Some(mut s) if alive(s.pid) => {
+                if s.name.is_empty() {
+                    s.name = std::fs::read_to_string(name_file(dir, s.pid))
+                        .map(|n| n.trim().to_string())
+                        .unwrap_or_default();
+                }
+                list.push(s);
+            }
             _ => {
                 let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(folder(dir)) {
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().is_none_or(|x| x != "name") {
+                continue;
+            }
+            if let Some(pid) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) {
+                if !alive(pid) {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
     }
@@ -493,6 +534,28 @@ mod tests {
             Err("no session registered for pid 4000001".into())
         );
         assert_eq!(registered(&d), vec![me]);
+    }
+
+    #[test]
+    fn a_session_name_survives_registration_and_is_cleared() {
+        let d = dir("set-name");
+        let me = session("o", std::process::id(), "pi", "/x/dotfiles");
+        register(&d, &me).unwrap();
+        set_name(&d, me.pid, "  main  ").unwrap();
+        assert_eq!(registered(&d)[0].name, "main");
+        register(&d, &me).unwrap();
+        assert_eq!(registered(&d)[0].name, "main", "register keeps the sidecar");
+        set_name(&d, me.pid, "").unwrap();
+        assert_eq!(registered(&d)[0].name, "");
+    }
+
+    #[test]
+    fn a_name_written_before_registration_applies() {
+        let d = dir("set-name-early");
+        let me = session("o", std::process::id(), "pi", "/x/dotfiles");
+        set_name(&d, me.pid, "main").unwrap();
+        register(&d, &me).unwrap();
+        assert_eq!(registered(&d)[0].name, "main");
     }
 
     #[test]

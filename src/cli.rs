@@ -136,6 +136,12 @@ pub enum Cmd {
         /// working or idle
         state: String,
     },
+    /// Name a running session (empty clears it; works before the session registers)
+    SessionName {
+        #[arg(long)]
+        pid: u32,
+        name: String,
+    },
     /// Send a running session a message (its name, directory or id); prints the card its reply lands on
     Prompt {
         session: String,
@@ -375,6 +381,10 @@ pub fn run(cli: Cli, cfg: &Config) -> ExitCode {
                 Err(e) => refused(e),
             }
         }
+        Cmd::SessionName { pid, name } => match sessions::set_name(&cfg.dir, pid, &name) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => refused(e),
+        },
         Cmd::Prompt { session, text } => {
             let list = sessions::running(&cfg.dir);
             let sent = sessions::resolve(&list, &session).and_then(|s| {
